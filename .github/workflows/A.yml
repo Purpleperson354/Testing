@@ -1,39 +1,78 @@
-name: Build Unsigned iOS IPA
+name: Euler Unicode Cipher
 
 on:
   push:
-    branches: [ main ]
+    paths:
+      - 'text.txt'
   workflow_dispatch:
+    inputs:
+      seed:
+        description: 'Seed (s) - positive or negative integer'
+        required: true
+        default: '2'
+      offset:
+        description: 'Base Unicode offset (keeps characters visible when copy-pasting)'
+        required: true
+        default: '1000'
 
 jobs:
-  build:
-    runs-on: macos-latest
-
+  encrypt:
+    runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Build Unsigned App
-        run: |
-          xcodebuild clean build \
-            -project CaesarKeyboardApp.xcodeproj \
-            -scheme CaesarKeyboardApp \
-            -configuration Release \
-            -sdk iphoneos \
-            CODE_SIGN_IDENTITY="" \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGNING_ALLOWED=NO \
-            CONFIGURATION_BUILD_DIR=build
-
-      - name: Package IPA
-        run: |
-          mkdir -p Payload
-          cp -r build/CaesarKeyboardApp.app Payload/
-          zip -r CaesarKeyboardApp.ipa Payload
-
-      - name: Upload IPA Artifact
-        uses: actions/upload-artifact@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
         with:
-          name: CaesarKeyboardApp-IPA
-          path: CaesarKeyboardApp.ipa
+          python-version: '3.11'
 
+      - name: Encrypt text.txt and output to logs
+        env:
+          SEED: ${{ github.event.inputs.seed || '2' }}
+          OFFSET: ${{ github.event.inputs.offset || '1000' }}
+        run: |
+          python3 - << 'EOF'
+          import os
+          from decimal import Decimal, getcontext
+
+          # Read text.txt
+          with open('text.txt', 'r', encoding='utf-8') as f:
+              text = f.read().rstrip('\n')
+
+          seed = int(os.environ['SEED'])
+          offset = int(os.environ['OFFSET'])
+          direction = -1 if seed < 0 else 1
+
+          # Calculate e with enough precision for the seed and message length
+          abs_seed = abs(seed)
+          getcontext().prec = abs_seed + len(text) + 20
+
+          # Compute e via Taylor series: sum(1 / k!)
+          e_val = Decimal(0)
+          fact = Decimal(1)
+          for k in range(abs_seed + len(text) + 50):
+              if k > 0:
+                  fact *= k
+              e_val += Decimal(1) / fact
+
+          # Shift decimal using e * 10^|s| and extract digits starting at the decimal point
+          scaled = e_val * (Decimal(10) ** abs_seed)
+          frac_part = str(scaled).split('.')[1]
+
+          # Encrypt each character: Unicode + (direction * digit^2) + offset
+          encrypted_chars = []
+          for i, char in enumerate(text):
+              digit = int(frac_part[i])
+              shift = direction * (digit ** 2)
+              new_code = ord(char) + shift + offset
+              encrypted_chars.append(chr(new_code))
+
+          encrypted_message = ''.join(encrypted_chars)
+
+          print("==========================================")
+          print(f"Seed (s): {seed} | Base Offset: {offset}")
+          print("Encrypted Message:")
+          print(encrypted_message)
+          print("==========================================")
+          EOF
