@@ -1,0 +1,140 @@
+name: Euler Unicode Cipher
+
+on:
+  workflow_dispatch:
+    inputs:
+      text:
+        description: 'Message text (paste multiple lines, use \n for newlines, or leave blank to read text.txt)'
+        required: false
+        default: ''
+        type: string
+      seed:
+        description: 'Seed text (e.g., "ga" = 7^1 + 1^2 = 8; prefix with "-" for negative) or a raw number'
+        required: true
+        default: 'ga'
+        type: string
+      decode:
+        description: 'Decode mode (OFF = Encode, ON = Decode)'
+        required: true
+        default: false
+        type: boolean
+      offset:
+        description: 'Base Unicode offset (keeps encoded characters visible)'
+        required: true
+        default: '1000'
+        type: string
+
+jobs:
+  run-cipher:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Encode or Decode Message
+        env:
+          INPUT_TEXT: ${{ github.event.inputs.text }}
+          SEED_INPUT: ${{ github.event.inputs.seed }}
+          DECODE_MODE: ${{ github.event.inputs.decode }}
+          OFFSET: ${{ github.event.inputs.offset }}
+        run: |
+          python3 - << 'EOF'
+          import os
+          import sys
+          import math
+          from decimal import Decimal, getcontext
+
+          sys.set_int_max_str_digits(0)
+
+          def parse_seed(raw_seed: str) -> int:
+              s = raw_seed.strip()
+              sign = -1 if s.startswith('-') else 1
+              if s.startswith(('-', '+')):
+                  s = s[1:].strip()
+
+              # Allow raw numbers too (e.g., "2" or "-5")
+              if s.isdigit():
+                  return sign * int(s)
+
+              # Letter value (a=1..z=26) ^ letter position (1-based), summed
+              letters = [ch.lower() for ch in s if 'a' <= ch.lower() <= 'z']
+              if not letters:
+                  raise ValueError("Seed must contain at least one letter (A-Z) or number.")
+
+              total = sum((ord(ch) - ord('a') + 1) ** (idx + 1) for idx, ch in enumerate(letters))
+              return sign * total
+
+          def compute_e_fraction_digits(num_digits: int) -> str:
+              # Binary splitting computes hundreds of thousands of digits of e quickly
+              target = (num_digits + 10) * math.log(10)
+              lo, hi = 1, max(10, num_digits + 10)
+              while lo < hi:
+                  mid = (lo + hi) // 2
+                  if math.lgamma(mid + 1) > target:
+                      hi = mid
+                  else:
+                      lo = mid + 1
+              n_terms = lo
+
+              def bs(a: int, b: int):
+                  if b - a == 1:
+                      return 1, b
+                  m = (a + b) // 2
+                  p1, q1 = bs(a, m)
+                  p2, q2 = bs(m, b)
+                  return p1 * q2 + p2, q1 * q2
+
+              p, q = bs(0, n_terms)
+              getcontext().prec = num_digits + 10
+              frac = Decimal(p) / Decimal(q)
+              return str(frac).split('.')[1][:num_digits]
+
+          # 1. Load text (from workflow input or fallback to text.txt)
+          raw_text = os.environ.get('INPUT_TEXT', '')
+          if raw_text:
+              text = raw_text.replace('\\n', '\n')
+          else:
+              with open('text.txt', 'r', encoding='utf-8') as f:
+                  text = f.read().rstrip('\n')
+
+          # 2. Calculate numeric seed from text
+          seed_raw = os.environ.get('SEED_INPUT', 'ga')
+          seed = parse_seed(seed_raw)
+          direction = -1 if seed < 0 else 1
+
+          # Cap huge multi-letter exponents at 1,000,000 so runs stay fast
+          abs_seed = abs(seed)
+          if abs_seed > 1_000_000:
+              abs_seed %= 1_000_000
+
+          offset = int(os.environ.get('OFFSET', '1000'))
+          is_decode = os.environ.get('DECODE_MODE', 'false').lower() == 'true'
+
+          # 3. Get digits of e starting after |seed| decimal places
+          frac_digits = compute_e_fraction_digits(abs_seed + len(text))
+          key_digits = frac_digits[abs_seed : abs_seed + len(text)]
+
+          # 4. Transform each character (including newlines)
+          output_chars = []
+          for char, d_char in zip(text, key_digits):
+              shift = direction * (int(d_char) ** 2)
+              if is_decode:
+                  new_code = ord(char) - shift - offset
+              else:
+                  new_code = ord(char) + shift + offset
+              output_chars.append(chr(new_code))
+
+          result = ''.join(output_chars)
+          mode_label = "DECODED" if is_decode else "ENCODED"
+
+          print("==========================================")
+          print(f"Mode: {mode_label} | Seed Input: '{seed_raw}' -> Numeric Seed: {seed} | Offset: {offset}")
+          print("------------------------------------------")
+          print(result)
+          print("==========================================")
+          EOF
